@@ -1,103 +1,86 @@
 """Authentication manager for FastAPI AuthKit."""
 
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Dict, Any
 
-from fastapi import HTTPException, status
-from sqlmodel import Session, select
+from jose import JWTError, jwt
+from passlib.context import CryptContext
 
 from ..core.config import AuthConfig
-from ..core.security import SecurityManager
-from ..models.user import User, UserCreate, UserRead
 
 
 class AuthManager:
     """Main authentication manager for FastAPI AuthKit."""
     
-    def __init__(self, config: AuthConfig, session: Session):
+    def __init__(self, config: AuthConfig):
         self.config = config
-        self.session = session
-        self.security = SecurityManager(config)
+        self.pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+        
+        # Hard-coded user for demonstration
+        # Pre-computed bcrypt hash for password "secret"
+        # Generated with: passlib.hash.bcrypt.hash("secret")
+        self.users_db = {
+            "alice": {
+                "username": "alice",
+                "password_hash": "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW",  # "secret"
+                "email": "alice@example.com",
+                "full_name": "Alice Smith",
+                "disabled": False,
+            }
+        }
     
-    async def register_user(self, user_create: UserCreate) -> UserRead:
-        """Register a new user."""
-        # Check if user already exists
-        existing_user = self.session.exec(
-            select(User).where(User.email == user_create.email)
-        ).first()
-        
-        if existing_user:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Email already registered"
-            )
-        
-        # Check username if provided
-        if user_create.username:
-            existing_username = self.session.exec(
-                select(User).where(User.username == user_create.username)
-            ).first()
-            
-            if existing_username:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Username already taken"
-                )
-        
-        # Create new user
-        hashed_password = self.security.get_password_hash(user_create.password)
-        db_user = User(
-            email=user_create.email,
-            username=user_create.username,
-            first_name=user_create.first_name,
-            last_name=user_create.last_name,
-            hashed_password=hashed_password,
-            is_active=user_create.is_active,
-            is_superuser=user_create.is_superuser,
-            is_verified=user_create.is_verified,
-        )
-        
-        self.session.add(db_user)
-        self.session.commit()
-        self.session.refresh(db_user)
-        
-        return UserRead.model_validate(db_user)
+    def verify_password(self, plain_password: str, hashed_password: str) -> bool:
+        """Verify a password against its hash."""
+        return self.pwd_context.verify(plain_password, hashed_password)
     
-    async def authenticate_user(self, email: str, password: str) -> Optional[User]:
-        """Authenticate a user with email and password."""
-        user = self.session.exec(
-            select(User).where(User.email == email)
-        ).first()
-        
+    def get_password_hash(self, password: str) -> str:
+        """Generate a password hash."""
+        return self.pwd_context.hash(password)
+    
+    def authenticate_user(self, username: str, password: str) -> Optional[Dict[str, Any]]:
+        """Authenticate a user with username and password."""
+        user = self.users_db.get(username)
         if not user:
             return None
-        
-        if not self.security.verify_password(password, user.hashed_password):
+        if not self.verify_password(password, user["password_hash"]):
             return None
-        
-        # Update last login
-        user.last_login = datetime.utcnow()
-        self.session.add(user)
-        self.session.commit()
-        
         return user
     
-    async def get_user_by_id(self, user_id: int) -> Optional[User]:
-        """Get user by ID."""
-        return self.session.get(User, user_id)
+    def create_access_token(
+        self, 
+        payload: Dict[str, Any], 
+        expires_minutes: Optional[int] = None
+    ) -> str:
+        """Create a JWT access token."""
+        to_encode = payload.copy()
+        
+        if expires_minutes:
+            expire = datetime.utcnow() + timedelta(minutes=expires_minutes)
+        else:
+            expire = datetime.utcnow() + timedelta(
+                minutes=self.config.access_token_expire_minutes
+            )
+        
+        to_encode.update({"exp": expire})
+        encoded_jwt = jwt.encode(
+            to_encode, 
+            self.config.secret_key, 
+            algorithm=self.config.algorithm
+        )
+        return encoded_jwt
     
-    async def get_user_by_email(self, email: str) -> Optional[User]:
-        """Get user by email."""
-        return self.session.exec(
-            select(User).where(User.email == email)
-        ).first()
+    def verify_access_token(self, token: str) -> Optional[Dict[str, Any]]:
+        """Verify and decode a JWT access token."""
+        try:
+            payload = jwt.decode(
+                token, 
+                self.config.secret_key, 
+                algorithms=[self.config.algorithm]
+            )
+            return payload
+        except JWTError:
+            return None
     
-    def create_access_token(self, user: User) -> str:
-        """Create access token for user."""
-        data = {"sub": str(user.id), "email": user.email}
-        return self.security.create_access_token(data)
-    
-    def create_refresh_token(self, user: User) -> str:
-        """Create refresh token for user."""
-        data = {"sub": str(user.id), "email": user.email}
-        return self.security.create_refresh_token(data)
+    def get_user(self, username: str) -> Optional[Dict[str, Any]]:
+        """Get user by username."""
+        return self.users_db.get(username)

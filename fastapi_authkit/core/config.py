@@ -23,7 +23,7 @@ class AuthConfig(BaseSettings):
     
     # JWT settings
     secret_key: str = Field(
-        default="your-secret-key-change-this-in-production",
+        default="your-secret-key-change-this-in-production-use-openssl-rand-hex-32",
         description="Secret key for JWT token signing"
     )
     algorithm: str = Field(
