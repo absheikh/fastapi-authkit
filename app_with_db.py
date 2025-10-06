@@ -1,0 +1,322 @@
+"""
+FastAPI AuthKit Application with SQLModel Database Integration.
+
+This application provides:
+- User registration with database persistence
+- JWT-based authentication with refresh tokens
+- Protected routes with database-backed user verification
+- Complete CRUD operations for user management
+"""
+
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from sqlmodel import Session
+
+from app.models.user import User, UserCreate, UserResponse, TokenResponse, UserLogin
+from app.database import get_session, init_database
+from app.database.session import SessionDep
+from app.auth import DatabaseAuthManager, AuthConfig
+
+# Configuration
+config = AuthConfig()
+auth_manager = DatabaseAuthManager(config)
+
+# OAuth2 scheme
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan events"""
+    # Startup
+    print("🚀 Starting FastAPI AuthKit with Database...")
+    init_database()
+    yield
+    # Shutdown
+    print("🔄 Shutting down FastAPI AuthKit...")
+
+
+# FastAPI app with lifespan events
+app = FastAPI(
+    title="FastAPI AuthKit with SQLModel",
+    description="JWT Authentication system with database persistence",
+    version="2.0.0",
+    lifespan=lifespan
+)
+
+
+# Dependencies
+async def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    session: SessionDep
+) -> User:
+    """
+    Get current user from JWT token.
+    
+    This dependency extracts and validates the JWT token,
+    then retrieves the user from the database.
+    """
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    
+    # Verify token
+    payload = auth_manager.verify_access_token(token)
+    if not payload:
+        raise credentials_exception
+    
+    # Get user ID from token
+    user_id = payload.get("sub")
+    if not user_id:
+        raise credentials_exception
+    
+    # Get user from database
+    try:
+        user_id = int(user_id)
+    except (ValueError, TypeError):
+        raise credentials_exception
+    
+    user = auth_manager.get_user_by_id(session, user_id)
+    if not user or not user.is_active:
+        raise credentials_exception
+    
+    return user
+
+
+async def get_current_active_user(
+    current_user: Annotated[User, Depends(get_current_user)]
+) -> User:
+    """Ensure current user is active"""
+    if not current_user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Inactive user"
+        )
+    return current_user
+
+
+# Type aliases for dependencies
+CurrentUser = Annotated[User, Depends(get_current_active_user)]
+
+
+# Routes
+@app.get("/", tags=["Root"])
+async def root():
+    """Root endpoint with API information"""
+    return {
+        "message": "FastAPI AuthKit with SQLModel Database",
+        "version": "2.0.0",
+        "features": [
+            "User registration with database persistence",
+            "JWT authentication with refresh tokens",
+            "SQLModel-based user management",
+            "Protected routes with database verification"
+        ],
+        "endpoints": {
+            "register": "POST /auth/register",
+            "login": "POST /auth/token",
+            "user_info": "GET /user/me",
+            "docs": "/docs"
+        },
+        "database": "SQLite (dev.db)"
+    }
+
+
+@app.post("/auth/register", response_model=UserResponse, tags=["Authentication"])
+async def register_user(user_create: UserCreate, session: SessionDep):
+    """
+    Register a new user.
+    
+    Creates a new user account with:
+    - Email validation and uniqueness check
+    - Username validation and uniqueness check  
+    - Password hashing for secure storage
+    - Database persistence
+    """
+    try:
+        user = auth_manager.create_user(session, user_create)
+        return UserResponse(
+            id=user.id,
+            email=user.email,
+            username=user.username,
+            is_active=user.is_active,
+            role=user.role,
+            created_at=user.created_at,
+            updated_at=user.updated_at
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+@app.post("/auth/token", response_model=TokenResponse, tags=["Authentication"])
+async def login_for_access_token(
+    session: SessionDep,
+    form_data: OAuth2PasswordRequestForm = Depends()
+):
+    """
+    Authenticate user and return JWT tokens.
+    
+    Accepts username or email with password and returns:
+    - Access token (JWT) for API authentication
+    - Refresh token (UUID) for token renewal
+    - Token type and expiration information
+    """
+    # Authenticate user
+    user = auth_manager.authenticate_user(
+        session, 
+        form_data.username, 
+        form_data.password
+    )
+    
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    
+    # Create tokens
+    access_token = auth_manager.create_access_token(
+        data={"sub": str(user.id), "username": user.username}
+    )
+    
+    refresh_token = auth_manager.create_refresh_token(session, user.id)
+    
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token.token,
+        token_type="bearer",
+        expires_in=config.access_token_expire_minutes * 60
+    )
+
+
+@app.post("/auth/login", response_model=TokenResponse, tags=["Authentication"])
+async def login_with_json(user_login: UserLogin, session: SessionDep):
+    """
+    Alternative JSON-based login endpoint.
+    
+    Same functionality as /auth/token but accepts JSON input
+    instead of form data.
+    """
+    user = auth_manager.authenticate_user(
+        session, 
+        user_login.username, 
+        user_login.password
+    )
+    
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password"
+        )
+    
+    # Create tokens
+    access_token = auth_manager.create_access_token(
+        data={"sub": str(user.id), "username": user.username}
+    )
+    
+    refresh_token = auth_manager.create_refresh_token(session, user.id)
+    
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token.token,
+        token_type="bearer",
+        expires_in=config.access_token_expire_minutes * 60
+    )
+
+
+@app.get("/user/me", response_model=UserResponse, tags=["User"])
+async def read_users_me(current_user: CurrentUser):
+    """Get current user information"""
+    return UserResponse(
+        id=current_user.id,
+        email=current_user.email,
+        username=current_user.username,
+        is_active=current_user.is_active,
+        role=current_user.role,
+        created_at=current_user.created_at,
+        updated_at=current_user.updated_at
+    )
+
+
+@app.get("/protected", tags=["Protected"])
+async def protected_route(current_user: CurrentUser):
+    """Example protected route requiring authentication"""
+    return {
+        "message": f"Hello {current_user.username}! This is a protected route.",
+        "user_id": current_user.id,
+        "role": current_user.role,
+        "access_level": "authenticated"
+    }
+
+
+@app.get("/admin", tags=["Admin"])
+async def admin_route(current_user: CurrentUser):
+    """Admin-only protected route"""
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required"
+        )
+    
+    return {
+        "message": f"Welcome admin {current_user.username}!",
+        "admin_data": "This is admin-only content",
+        "user_role": current_user.role
+    }
+
+
+@app.get("/users", response_model=list[UserResponse], tags=["Admin"])
+async def list_users(
+    current_user: CurrentUser,
+    session: SessionDep,
+    skip: int = 0,
+    limit: int = 100
+):
+    """List all users (admin only)"""
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required"
+        )
+    
+    from sqlmodel import select
+    statement = select(User).offset(skip).limit(limit)
+    users = session.exec(statement).all()
+    
+    return [
+        UserResponse(
+            id=user.id,
+            email=user.email,
+            username=user.username,
+            is_active=user.is_active,
+            role=user.role,
+            created_at=user.created_at,
+            updated_at=user.updated_at
+        )
+        for user in users
+    ]
+
+
+@app.get("/public", tags=["Public"])
+async def public_route():
+    """Public route - no authentication required"""
+    return {
+        "message": "This is a public route accessible to everyone",
+        "database_info": "Using SQLModel with SQLite",
+        "registration": "POST /auth/register to create an account"
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    print("🚀 Starting FastAPI AuthKit with Database...")
+    uvicorn.run("app_with_db:app", host="127.0.0.1", port=8004, reload=True)
