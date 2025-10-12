@@ -6,6 +6,8 @@ This module provides:
 - UserCreate: Pydantic model for user registration input
 - UserResponse: Pydantic model for API responses
 - RefreshToken: SQLModel table for refresh token storage
+- PasswordResetToken: SQLModel table for password reset tokens
+- OAuthAccount: SQLModel table for OAuth provider account links
 """
 
 import uuid
@@ -207,3 +209,45 @@ class ResetPasswordResponse(SQLModel):
     Response model for reset password requests.
     """
     message: str
+
+
+class OAuthAccount(SQLModel, table=True):
+    """
+    SQLModel OAuthAccount table for storing OAuth provider accounts.
+    
+    Links users to their social media accounts for OAuth login.
+    """
+    __tablename__ = "oauth_accounts"
+    
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="users.id")
+    provider: str = Field(index=True, max_length=50)  # 'google', 'github', etc.
+    provider_id: str = Field(index=True, max_length=255)  # Unique ID from provider
+    email: str = Field(max_length=255)  # Email from provider
+    name: Optional[str] = Field(default=None, max_length=255)
+    avatar_url: Optional[str] = Field(default=None, max_length=500)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: Optional[datetime] = Field(default=None)
+
+    class Config:
+        arbitrary_types_allowed = True
+
+
+class OAuthLoginRequest(SQLModel):
+    """
+    Model for OAuth login callback data.
+    """
+    code: str
+    state: Optional[str] = None
+
+
+class OAuthLoginResponse(SQLModel):
+    """
+    Response model for OAuth login operations.
+    """
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int  # Access token expiration in seconds
+    user: UserResponse
+    is_new_user: bool = False  # True if this is the first login

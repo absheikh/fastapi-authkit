@@ -17,7 +17,8 @@ from sqlmodel import Session, select
 from jose import JWTError, jwt
 from pydantic_settings import BaseSettings
 
-from ..models.user import User, UserCreate, RefreshToken, UserRole, PasswordResetToken
+from ..models.user import User, UserCreate, RefreshToken, UserRole, PasswordResetToken, OAuthAccount
+from ..oauth.models import OAuthUserInfo
 from ..email import EmailSender, EmailMessage
 
 
@@ -504,3 +505,103 @@ FastAPI AuthKit Team
         )
         
         return await email_sender.send_email(message)
+    
+    # OAuth Methods
+    
+    def get_oauth_account(self, session: Session, provider: str, provider_id: str) -> Optional[OAuthAccount]:
+        """Get OAuth account by provider and provider ID."""
+        statement = select(OAuthAccount).where(
+            OAuthAccount.provider == provider,
+            OAuthAccount.provider_id == provider_id
+        )
+        return session.exec(statement).first()
+    
+    def get_oauth_accounts_by_user(self, session: Session, user_id: int) -> list[OAuthAccount]:
+        """Get all OAuth accounts for a user."""
+        statement = select(OAuthAccount).where(OAuthAccount.user_id == user_id)
+        return list(session.exec(statement).all())
+    
+    def create_oauth_account(self, session: Session, user: User, oauth_info: OAuthUserInfo) -> OAuthAccount:
+        """Create a new OAuth account link for a user."""
+        oauth_account = OAuthAccount(
+            user_id=user.id,
+            provider=oauth_info.provider,
+            provider_id=oauth_info.provider_id,
+            email=oauth_info.email,
+            name=oauth_info.name,
+            avatar_url=oauth_info.avatar_url
+        )
+        session.add(oauth_account)
+        session.commit()
+        session.refresh(oauth_account)
+        return oauth_account
+    
+    def update_oauth_account(self, session: Session, oauth_account: OAuthAccount, oauth_info: OAuthUserInfo) -> OAuthAccount:
+        """Update an existing OAuth account with new information."""
+        oauth_account.email = oauth_info.email
+        oauth_account.name = oauth_info.name
+        oauth_account.avatar_url = oauth_info.avatar_url
+        oauth_account.updated_at = datetime.utcnow()
+        
+        session.add(oauth_account)
+        session.commit()
+        session.refresh(oauth_account)
+        return oauth_account
+    
+    def create_user_from_oauth(self, session: Session, oauth_info: OAuthUserInfo) -> User:
+        """Create a new user from OAuth information."""
+        # Generate a unique username based on email or name
+        base_username = oauth_info.email.split('@')[0]
+        username = base_username
+        counter = 1
+        
+        # Ensure username uniqueness
+        while self.get_user_by_username(session, username):
+            username = f"{base_username}{counter}"
+            counter += 1
+        
+        # Create user without password (OAuth only)
+        user = User(
+            email=oauth_info.email,
+            username=username,
+            password_hash="oauth",  # Placeholder - OAuth users don't have passwords
+            is_active=True,
+            role=UserRole.USER
+        )
+        
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return user
+    
+    def find_or_create_oauth_user(self, session: Session, oauth_info: OAuthUserInfo) -> tuple[User, bool, OAuthAccount]:
+        """
+        Find existing user or create new one from OAuth info.
+        
+        Returns:
+            tuple: (user, is_new_user, oauth_account)
+        """
+        # First, check if OAuth account already exists
+        oauth_account = self.get_oauth_account(session, oauth_info.provider, oauth_info.provider_id)
+        
+        if oauth_account:
+            # OAuth account exists, get the user
+            user = self.get_user_by_id(session, oauth_account.user_id)
+            if user:
+                # Update OAuth account with latest info
+                oauth_account = self.update_oauth_account(session, oauth_account, oauth_info)
+                return user, False, oauth_account
+        
+        # Check if user exists by email
+        existing_user = self.get_user_by_email(session, oauth_info.email)
+        
+        if existing_user:
+            # User exists, create new OAuth account link
+            oauth_account = self.create_oauth_account(session, existing_user, oauth_info)
+            return existing_user, False, oauth_account
+        
+        # Create new user and OAuth account
+        new_user = self.create_user_from_oauth(session, oauth_info)
+        oauth_account = self.create_oauth_account(session, new_user, oauth_info)
+        
+        return new_user, True, oauth_account

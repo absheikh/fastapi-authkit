@@ -19,7 +19,7 @@ from app.models.user import (
     User, UserCreate, UserResponse, TokenResponse, UserLogin,
     RefreshTokenRequest, RefreshTokenResponse, RevokeTokenRequest,
     ForgotPasswordRequest, ForgotPasswordResponse, ResetPasswordRequest, ResetPasswordResponse,
-    PasswordResetToken  # Import for table creation
+    PasswordResetToken, OAuthAccount, OAuthLoginRequest, OAuthLoginResponse  # Import for table creation
 )
 from app.email import ConsoleEmailSender, EmailSender
 from app.database import get_session, init_database
@@ -29,11 +29,36 @@ from app.core.dependencies import (
     CurrentUser, CurrentActiveUser, AdminUser, ModeratorUser, AdminOrModeratorUser,
     RegularUser, require_role, require_any_role, oauth2_scheme
 )
+from app.oauth import OAuthService
 
 # Configuration
 config = AuthConfig()
 auth_manager = DatabaseAuthManager(config)
 email_sender: EmailSender = ConsoleEmailSender(print_tokens=True)  # Dev mode with token printing
+
+# OAuth Configuration
+oauth_service = OAuthService(auth_manager)
+
+# Configure OAuth providers (using placeholder values - should be from environment)
+try:
+    import os
+    google_client_id = os.getenv("GOOGLE_CLIENT_ID", "placeholder-google-client-id")
+    google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "placeholder-google-secret")
+    google_redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/auth/oauth/google/callback")
+    
+    github_client_id = os.getenv("GITHUB_CLIENT_ID", "placeholder-github-client-id") 
+    github_client_secret = os.getenv("GITHUB_CLIENT_SECRET", "placeholder-github-secret")
+    github_redirect_uri = os.getenv("GITHUB_REDIRECT_URI", "http://localhost:8000/auth/oauth/github/callback")
+    
+    if google_client_id != "placeholder-google-client-id":
+        oauth_service.configure_google(google_client_id, google_client_secret, google_redirect_uri)
+    
+    if github_client_id != "placeholder-github-client-id":
+        oauth_service.configure_github(github_client_id, github_client_secret, github_redirect_uri)
+        
+except Exception as e:
+    print(f"⚠️  OAuth configuration warning: {e}")
+    print("OAuth endpoints will return configuration errors until providers are properly configured")
 
 
 @asynccontextmanager
@@ -319,6 +344,117 @@ async def reset_password(request: ResetPasswordRequest, session: SessionDep):
     return ResetPasswordResponse(
         message="Password has been reset successfully. Please log in with your new password."
     )
+
+
+# OAuth Endpoints
+
+@app.get("/auth/oauth/{provider}/login", tags=["OAuth"])
+async def oauth_login(provider: str, redirect_after: str = None):
+    """
+    Initiate OAuth login flow with a provider.
+    
+    Args:
+        provider: OAuth provider name ('google' or 'github')
+        redirect_after: Optional URL to redirect to after successful login
+        
+    Returns:
+        Authorization URL to redirect user to provider
+        
+    Raises:
+        400: If provider is not configured or supported
+    """
+    try:
+        authorization_url = oauth_service.generate_authorization_url(provider, redirect_after)
+        return {
+            "authorization_url": authorization_url,
+            "provider": provider,
+            "instructions": f"Redirect user to the authorization URL to complete {provider} login"
+        }
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+@app.post("/auth/oauth/google/callback", response_model=OAuthLoginResponse, tags=["OAuth"])
+async def google_oauth_callback(request: OAuthLoginRequest, session: SessionDep):
+    """
+    Handle Google OAuth callback.
+    
+    Args:
+        request: OAuth callback data with code and state
+        session: Database session
+        
+    Returns:
+        OAuth login response with tokens and user info
+        
+    Raises:
+        400: If OAuth flow fails or provider returns error
+    """
+    try:
+        response = await oauth_service.handle_oauth_callback(
+            session, "google", request.code, request.state
+        )
+        return response
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Google OAuth error: {str(e)}"
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"OAuth callback failed: {str(e)}"
+        )
+
+
+@app.post("/auth/oauth/github/callback", response_model=OAuthLoginResponse, tags=["OAuth"])
+async def github_oauth_callback(request: OAuthLoginRequest, session: SessionDep):
+    """
+    Handle GitHub OAuth callback.
+    
+    Args:
+        request: OAuth callback data with code and state
+        session: Database session
+        
+    Returns:
+        OAuth login response with tokens and user info
+        
+    Raises:
+        400: If OAuth flow fails or provider returns error
+    """
+    try:
+        response = await oauth_service.handle_oauth_callback(
+            session, "github", request.code, request.state
+        )
+        return response
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"GitHub OAuth error: {str(e)}"
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"OAuth callback failed: {str(e)}"
+        )
+
+
+@app.get("/auth/oauth/providers", tags=["OAuth"])
+async def get_oauth_providers():
+    """
+    Get list of available OAuth providers.
+    
+    Returns:
+        List of configured OAuth provider names
+    """
+    providers = oauth_service.get_available_providers()
+    return {
+        "providers": providers,
+        "available": len(providers) > 0,
+        "message": "Use /auth/oauth/{provider}/login to initiate OAuth flow" if providers else "No OAuth providers configured"
+    }
 
 
 @app.get("/user/me", response_model=UserResponse, tags=["User"])

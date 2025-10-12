@@ -162,12 +162,13 @@ addopts = [
     "--cov-report=html",
     "--cov-report=xml",
     "--cov-fail-under=85",
+    "--asyncio-mode=auto",
 ]
-asyncio_mode = "auto"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests as integration tests",
     "unit: marks tests as unit tests",
+    "asyncio: marks tests as asyncio tests",
 ]
 
 [tool.coverage.run]
