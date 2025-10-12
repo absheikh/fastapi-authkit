@@ -151,3 +151,59 @@ class RevokeTokenRequest(SQLModel):
     Model for token revocation requests.
     """
     refresh_token: Optional[str] = None  # If not provided, revoke all user's tokens
+
+
+class PasswordResetToken(SQLModel, table=True):
+    """
+    SQLModel PasswordResetToken table for managing password reset tokens.
+    
+    Stores one-time use tokens for password reset functionality.
+    """
+    __tablename__ = "password_reset_tokens"
+    
+    id: Optional[int] = Field(default=None, primary_key=True)
+    token: str = Field(unique=True, index=True, default_factory=lambda: str(uuid.uuid4()))
+    user_id: int = Field(foreign_key="users.id")
+    expires_at: datetime
+    is_used: bool = Field(default=False)
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+    class Config:
+        arbitrary_types_allowed = True
+
+
+class ForgotPasswordRequest(SQLModel):
+    """
+    Model for forgot password requests.
+    """
+    email: EmailStr
+
+
+class ForgotPasswordResponse(SQLModel):
+    """
+    Response model for forgot password requests.
+    """
+    message: str
+    # In dev mode, include the token for testing
+    token: Optional[str] = None
+
+
+class ResetPasswordRequest(SQLModel):
+    """
+    Model for reset password requests.
+    """
+    token: str
+    new_password: str
+    
+    @validator('new_password')
+    def validate_password(cls, v):
+        if len(v) < 8:
+            raise ValueError('Password must be at least 8 characters long')
+        return v
+
+
+class ResetPasswordResponse(SQLModel):
+    """
+    Response model for reset password requests.
+    """
+    message: str

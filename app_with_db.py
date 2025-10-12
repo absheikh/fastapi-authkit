@@ -17,8 +17,11 @@ from sqlmodel import Session
 
 from app.models.user import (
     User, UserCreate, UserResponse, TokenResponse, UserLogin,
-    RefreshTokenRequest, RefreshTokenResponse, RevokeTokenRequest
+    RefreshTokenRequest, RefreshTokenResponse, RevokeTokenRequest,
+    ForgotPasswordRequest, ForgotPasswordResponse, ResetPasswordRequest, ResetPasswordResponse,
+    PasswordResetToken  # Import for table creation
 )
+from app.email import ConsoleEmailSender, EmailSender
 from app.database import get_session, init_database
 from app.database.session import SessionDep
 from app.auth import DatabaseAuthManager, AuthConfig
@@ -30,6 +33,7 @@ from app.core.dependencies import (
 # Configuration
 config = AuthConfig()
 auth_manager = DatabaseAuthManager(config)
+email_sender: EmailSender = ConsoleEmailSender(print_tokens=True)  # Dev mode with token printing
 
 
 @asynccontextmanager
@@ -246,6 +250,75 @@ async def revoke_refresh_tokens(
         # Revoke all user's tokens
         count = auth_manager.revoke_user_refresh_tokens(session, current_user.id)
         return {"message": f"All refresh tokens revoked successfully", "revoked_count": count}
+
+
+@app.post("/auth/forgot-password", response_model=ForgotPasswordResponse, tags=["Authentication"])
+async def forgot_password(request: ForgotPasswordRequest, session: SessionDep):
+    """
+    Initiate password reset process.
+    
+    Args:
+        request: Forgot password request with email
+        session: Database session
+        
+    Returns:
+        Success message with optional token (dev mode)
+        
+    Note:
+        In dev mode, the reset token is included in the response for testing.
+        In production, only the success message would be returned.
+    """
+    # Find user by email
+    user = auth_manager.get_user_by_email(session, request.email)
+    
+    # Always return success for security (don't reveal if email exists)
+    response = ForgotPasswordResponse(
+        message="If your email is registered, you will receive a password reset link."
+    )
+    
+    if user and user.is_active:
+        # Create reset token
+        reset_token = auth_manager.create_reset_token(session, user)
+        
+        # Send email
+        email_sent = await auth_manager.send_password_reset_email(email_sender, user, reset_token)
+        
+        if email_sent:
+            # In dev mode, include token in response for testing
+            response.token = reset_token.token
+        else:
+            # Log error but still return success for security
+            print(f"Failed to send password reset email to {user.email}")
+    
+    return response
+
+
+@app.post("/auth/reset-password", response_model=ResetPasswordResponse, tags=["Authentication"])
+async def reset_password(request: ResetPasswordRequest, session: SessionDep):
+    """
+    Reset user password using reset token.
+    
+    Args:
+        request: Reset password request with token and new password
+        session: Database session
+        
+    Returns:
+        Success message
+        
+    Raises:
+        400: If token is invalid or expired
+    """
+    success = auth_manager.reset_password(session, request.token, request.new_password)
+    
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired reset token"
+        )
+    
+    return ResetPasswordResponse(
+        message="Password has been reset successfully. Please log in with your new password."
+    )
 
 
 @app.get("/user/me", response_model=UserResponse, tags=["User"])

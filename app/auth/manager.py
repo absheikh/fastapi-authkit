@@ -17,7 +17,8 @@ from sqlmodel import Session, select
 from jose import JWTError, jwt
 from pydantic_settings import BaseSettings
 
-from ..models.user import User, UserCreate, RefreshToken, UserRole
+from ..models.user import User, UserCreate, RefreshToken, UserRole, PasswordResetToken
+from ..email import EmailSender, EmailMessage
 
 
 class AuthConfig(BaseSettings):
@@ -355,3 +356,151 @@ class DatabaseAuthManager:
             "token_type": "bearer",
             "expires_in": self.config.access_token_expire_minutes * 60
         }
+    
+    def create_reset_token(self, session: Session, user: User, expires_minutes: int = 60) -> PasswordResetToken:
+        """
+        Create a password reset token for a user.
+        
+        Args:
+            session: SQLModel database session
+            user: User instance
+            expires_minutes: Token expiration in minutes (default: 60)
+            
+        Returns:
+            PasswordResetToken instance
+        """
+        # Invalidate existing reset tokens for user
+        existing_tokens = session.exec(
+            select(PasswordResetToken).where(
+                (PasswordResetToken.user_id == user.id) & 
+                (PasswordResetToken.is_used == False)
+            )
+        ).all()
+        
+        for token in existing_tokens:
+            token.is_used = True
+        
+        # Create new reset token
+        expires_at = datetime.utcnow() + timedelta(minutes=expires_minutes)
+        reset_token = PasswordResetToken(
+            user_id=user.id,
+            expires_at=expires_at
+        )
+        
+        session.add(reset_token)
+        session.commit()
+        session.refresh(reset_token)
+        
+        return reset_token
+    
+    def verify_reset_token(self, session: Session, token: str) -> Optional[PasswordResetToken]:
+        """
+        Verify a password reset token.
+        
+        Args:
+            session: SQLModel database session
+            token: Reset token string to verify
+            
+        Returns:
+            PasswordResetToken instance if valid, None otherwise
+        """
+        reset_token = session.exec(
+            select(PasswordResetToken).where(PasswordResetToken.token == token)
+        ).first()
+        
+        if not reset_token or reset_token.is_used:
+            return None
+        
+        if reset_token.expires_at < datetime.utcnow():
+            # Token expired, mark as used
+            reset_token.is_used = True
+            session.commit()
+            return None
+        
+        return reset_token
+    
+    def reset_password(self, session: Session, token: str, new_password: str) -> bool:
+        """
+        Reset user password using a valid reset token.
+        
+        Args:
+            session: SQLModel database session
+            token: Reset token string
+            new_password: New password to set
+            
+        Returns:
+            bool: True if password was reset successfully, False otherwise
+        """
+        reset_token = self.verify_reset_token(session, token)
+        if not reset_token:
+            return False
+        
+        # Get the user
+        user = session.get(User, reset_token.user_id)
+        if not user:
+            return False
+        
+        # Update password
+        user.password_hash = self._hash_password(new_password)
+        user.updated_at = datetime.utcnow()
+        
+        # Mark token as used
+        reset_token.is_used = True
+        
+        # Revoke all refresh tokens for security
+        self.revoke_user_refresh_tokens(session, user.id)
+        
+        session.commit()
+        return True
+    
+    async def send_password_reset_email(self, email_sender: EmailSender, user: User, reset_token: PasswordResetToken) -> bool:
+        """
+        Send password reset email to user.
+        
+        Args:
+            email_sender: EmailSender implementation
+            user: User instance
+            reset_token: PasswordResetToken instance
+            
+        Returns:
+            bool: True if email was sent successfully
+        """
+        # Construct email message
+        subject = "Password Reset Request"
+        body = f"""
+Hello {user.username},
+
+You have requested to reset your password. Please use the following token to reset your password:
+
+Reset Token: {reset_token.token}
+
+This token will expire in 1 hour. If you did not request this password reset, please ignore this email.
+
+Best regards,
+FastAPI AuthKit Team
+        """.strip()
+        
+        html_body = f"""
+<html>
+<body>
+<h2>Password Reset Request</h2>
+<p>Hello <strong>{user.username}</strong>,</p>
+<p>You have requested to reset your password. Please use the following token to reset your password:</p>
+<div style="background-color: #f5f5f5; padding: 10px; margin: 10px 0; font-family: monospace; border-radius: 4px;">
+<strong>Reset Token:</strong> {reset_token.token}
+</div>
+<p><strong>This token will expire in 1 hour.</strong></p>
+<p>If you did not request this password reset, please ignore this email.</p>
+<p>Best regards,<br>FastAPI AuthKit Team</p>
+</body>
+</html>
+        """.strip()
+        
+        message = EmailMessage(
+            to=user.email,
+            subject=subject,
+            body=body,
+            html_body=html_body
+        )
+        
+        return await email_sender.send_email(message)
