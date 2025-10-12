@@ -19,7 +19,10 @@ from app.models.user import User, UserCreate, UserResponse, TokenResponse, UserL
 from app.database import get_session, init_database
 from app.database.session import SessionDep
 from app.auth import DatabaseAuthManager, AuthConfig
-from app.core.dependencies import CurrentUser, CurrentActiveUser, AdminUser, oauth2_scheme
+from app.core.dependencies import (
+    CurrentUser, CurrentActiveUser, AdminUser, ModeratorUser, AdminOrModeratorUser,
+    RegularUser, require_role, require_any_role, oauth2_scheme
+)
 
 # Configuration
 config = AuthConfig()
@@ -233,7 +236,41 @@ async def admin_route(current_user: AdminUser):
     return {
         "message": f"Welcome admin {current_user.username}!",
         "admin_data": "This is admin-only content",
-        "user_role": current_user.role
+        "user_role": current_user.role.value,
+        "endpoint": "/admin"
+    }
+
+
+@app.get("/moderator", tags=["Moderator"])
+async def moderator_route(current_user: ModeratorUser):
+    """Moderator-only protected route"""
+    return {
+        "message": f"Welcome moderator {current_user.username}!",
+        "moderator_data": "This is moderator-only content",
+        "user_role": current_user.role.value,
+        "endpoint": "/moderator"
+    }
+
+
+@app.get("/admin-or-moderator", tags=["Admin", "Moderator"])
+async def admin_or_moderator_route(current_user: AdminOrModeratorUser):
+    """Route accessible by both admin and moderator roles"""
+    return {
+        "message": f"Welcome {current_user.role.value} {current_user.username}!",
+        "privileged_data": "This content is available to admins and moderators",
+        "user_role": current_user.role.value,
+        "endpoint": "/admin-or-moderator"
+    }
+
+
+@app.get("/user-only", tags=["User"])
+async def user_only_route(current_user: RegularUser):
+    """Route accessible only by regular users (not admin or moderator)"""
+    return {
+        "message": f"Welcome regular user {current_user.username}!",
+        "user_data": "This is regular user content",
+        "user_role": current_user.role.value,
+        "endpoint": "/user-only"
     }
 
 

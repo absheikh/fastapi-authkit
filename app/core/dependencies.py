@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import HTTPException, Depends, status
 from fastapi.security import OAuth2PasswordBearer
 
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.database.session import SessionDep
 from app.auth import DatabaseAuthManager, AuthConfig
 
@@ -124,15 +124,104 @@ async def require_admin_user(
     Raises:
         HTTPException: 403 if user is not admin
     """
-    if current_user.role != "admin":
+    if current_user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required"
+            detail=f"Access denied. Required role: {UserRole.ADMIN.value}, current role: {current_user.role.value}"
         )
     return current_user
+
+
+def require_role(required_role: str):
+    """
+    Create a dependency that requires a specific user role.
+    
+    This is a dependency factory that returns a dependency function
+    which checks if the current user has the required role.
+    
+    Args:
+        required_role: The role required (e.g., "admin", "user", "moderator")
+        
+    Returns:
+        Dependency function that checks user role
+        
+    Example:
+        @app.get("/admin-only")
+        async def admin_endpoint(user: Annotated[User, Depends(require_role("admin"))]):
+            return {"message": "Admin access granted"}
+    """
+    async def role_checker(
+        current_user: Annotated[User, Depends(get_current_user)]
+    ) -> User:
+        # Convert string to enum for comparison
+        try:
+            required_role_enum = UserRole(required_role.lower())
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Invalid role configuration: {required_role}"
+            )
+        
+        if current_user.role != required_role_enum:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Required role: {required_role_enum.value}, current role: {current_user.role.value}"
+            )
+        
+        return current_user
+    
+    return role_checker
+
+
+def require_any_role(*roles: str):
+    """
+    Create a dependency that requires any of the specified user roles.
+    
+    Args:
+        *roles: Variable number of role strings that are allowed
+        
+    Returns:
+        Dependency function that checks if user has any of the specified roles
+        
+    Example:
+        @app.get("/admin-or-moderator")
+        async def privileged_endpoint(
+            user: Annotated[User, Depends(require_any_role("admin", "moderator"))]
+        ):
+            return {"message": "Privileged access granted"}
+    """
+    async def role_checker(
+        current_user: Annotated[User, Depends(get_current_user)]
+    ) -> User:
+        # Convert strings to enums for comparison
+        try:
+            allowed_roles = [UserRole(role.lower()) for role in roles]
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Invalid role configuration: {e}"
+            )
+        
+        if current_user.role not in allowed_roles:
+            allowed_role_values = [role.value for role in allowed_roles]
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied. Required roles: {allowed_role_values}, current role: {current_user.role.value}"
+            )
+        
+        return current_user
+    
+    return role_checker
 
 
 # Type aliases for cleaner endpoint signatures
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentActiveUser = Annotated[User, Depends(get_current_active_user)]
 AdminUser = Annotated[User, Depends(require_admin_user)]
+
+# Role-specific type aliases using the new require_role dependency
+RegularUser = Annotated[User, Depends(require_role("user"))]
+ModeratorUser = Annotated[User, Depends(require_role("moderator"))]
+
+# Multi-role type aliases
+AdminOrModeratorUser = Annotated[User, Depends(require_any_role("admin", "moderator"))]

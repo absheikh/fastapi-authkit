@@ -358,7 +358,8 @@ class TestAPIEndpoints:
         })
         
         assert response.status_code == 403
-        assert "Admin access required" in response.json()["detail"]
+        assert "Access denied" in response.json()["detail"]
+        assert "Required role: admin" in response.json()["detail"]
     
     def test_admin_route_as_admin_user(self, client):
         """Test admin route access as admin user"""
