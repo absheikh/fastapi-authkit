@@ -19,13 +19,11 @@ from app.models.user import User, UserCreate, UserResponse, TokenResponse, UserL
 from app.database import get_session, init_database
 from app.database.session import SessionDep
 from app.auth import DatabaseAuthManager, AuthConfig
+from app.core.dependencies import CurrentUser, CurrentActiveUser, AdminUser, oauth2_scheme
 
 # Configuration
 config = AuthConfig()
 auth_manager = DatabaseAuthManager(config)
-
-# OAuth2 scheme
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
 
 
 @asynccontextmanager
@@ -48,60 +46,7 @@ app = FastAPI(
 )
 
 
-# Dependencies
-async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
-    session: SessionDep
-) -> User:
-    """
-    Get current user from JWT token.
-    
-    This dependency extracts and validates the JWT token,
-    then retrieves the user from the database.
-    """
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    
-    # Verify token
-    payload = auth_manager.verify_access_token(token)
-    if not payload:
-        raise credentials_exception
-    
-    # Get user ID from token
-    user_id = payload.get("sub")
-    if not user_id:
-        raise credentials_exception
-    
-    # Get user from database
-    try:
-        user_id = int(user_id)
-    except (ValueError, TypeError):
-        raise credentials_exception
-    
-    user = auth_manager.get_user_by_id(session, user_id)
-    if not user or not user.is_active:
-        raise credentials_exception
-    
-    return user
-
-
-async def get_current_active_user(
-    current_user: Annotated[User, Depends(get_current_user)]
-) -> User:
-    """Ensure current user is active"""
-    if not current_user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Inactive user"
-        )
-    return current_user
-
-
-# Type aliases for dependencies
-CurrentUser = Annotated[User, Depends(get_current_active_user)]
+# Dependencies are now imported from app.core.dependencies
 
 
 # Routes
@@ -247,6 +192,30 @@ async def read_users_me(current_user: CurrentUser):
     )
 
 
+@app.get("/me", response_model=UserResponse, tags=["User"])
+async def get_me(current_user: CurrentUser):
+    """
+    Get current authenticated user's profile information.
+    
+    Returns the current user's public fields including:
+    - User ID and basic profile information
+    - Account status and role
+    - Creation and update timestamps
+    
+    Requires valid JWT token in Authorization header.
+    Returns 401 if token is missing, invalid, or expired.
+    """
+    return UserResponse(
+        id=current_user.id,
+        email=current_user.email,
+        username=current_user.username,
+        is_active=current_user.is_active,
+        role=current_user.role,
+        created_at=current_user.created_at,
+        updated_at=current_user.updated_at
+    )
+
+
 @app.get("/protected", tags=["Protected"])
 async def protected_route(current_user: CurrentUser):
     """Example protected route requiring authentication"""
@@ -259,14 +228,8 @@ async def protected_route(current_user: CurrentUser):
 
 
 @app.get("/admin", tags=["Admin"])
-async def admin_route(current_user: CurrentUser):
+async def admin_route(current_user: AdminUser):
     """Admin-only protected route"""
-    if current_user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required"
-        )
-    
     return {
         "message": f"Welcome admin {current_user.username}!",
         "admin_data": "This is admin-only content",
@@ -276,17 +239,12 @@ async def admin_route(current_user: CurrentUser):
 
 @app.get("/users", response_model=list[UserResponse], tags=["Admin"])
 async def list_users(
-    current_user: CurrentUser,
+    current_user: AdminUser,
     session: SessionDep,
     skip: int = 0,
     limit: int = 100
 ):
     """List all users (admin only)"""
-    if current_user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required"
-        )
     
     from sqlmodel import select
     statement = select(User).offset(skip).limit(limit)
