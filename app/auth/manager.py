@@ -150,40 +150,48 @@ class DatabaseAuthManager:
             JWT access token string
         """
         to_encode = data.copy()
-        expire = datetime.utcnow() + timedelta(
+        now = datetime.utcnow()
+        expire = now + timedelta(
             minutes=expires_minutes or self.config.access_token_expire_minutes
         )
-        to_encode.update({"exp": expire, "type": "access"})
+        to_encode.update({
+            "exp": expire, 
+            "iat": now,  # Issued at time - ensures tokens are unique
+            "type": "access"
+        })
         
         return jwt.encode(to_encode, self.config.secret_key, algorithm=self.config.algorithm)
     
-    def create_refresh_token(self, session: Session, user_id: int) -> RefreshToken:
+    def create_refresh_token(self, session: Session, user_id: int, revoke_existing: bool = True) -> RefreshToken:
         """
-        Create and store a refresh token.
+        Create and store a refresh token with proper jti.
         
         Args:
             session: SQLModel database session
             user_id: User ID for token association
+            revoke_existing: Whether to revoke existing tokens (default: True)
             
         Returns:
-            RefreshToken instance
+            RefreshToken instance with jti and token
         """
-        # Revoke existing refresh tokens for user
-        existing_tokens = session.exec(
-            select(RefreshToken).where(
-                (RefreshToken.user_id == user_id) & 
-                (RefreshToken.is_revoked == False)
-            )
-        ).all()
+        # Revoke existing refresh tokens for user if requested
+        if revoke_existing:
+            existing_tokens = session.exec(
+                select(RefreshToken).where(
+                    (RefreshToken.user_id == user_id) & 
+                    (RefreshToken.is_revoked == False)
+                )
+            ).all()
+            
+            for token in existing_tokens:
+                token.is_revoked = True
         
-        for token in existing_tokens:
-            token.is_revoked = True
-        
-        # Create new refresh token
+        # Create new refresh token with unique jti
         expires_at = datetime.utcnow() + timedelta(days=self.config.refresh_token_expire_days)
         refresh_token = RefreshToken(
             user_id=user_id,
             expires_at=expires_at
+            # jti and token are auto-generated via default_factory
         )
         
         session.add(refresh_token)
@@ -242,6 +250,32 @@ class DatabaseAuthManager:
             return None
         
         return refresh_token
+
+    def verify_refresh_token_by_jti(self, session: Session, jti: str) -> Optional[RefreshToken]:
+        """
+        Verify and retrieve a refresh token by JWT ID.
+        
+        Args:
+            session: SQLModel database session
+            jti: JWT ID to verify
+            
+        Returns:
+            RefreshToken instance if valid, None otherwise
+        """
+        refresh_token = session.exec(
+            select(RefreshToken).where(RefreshToken.jti == jti)
+        ).first()
+        
+        if not refresh_token or refresh_token.is_revoked:
+            return None
+        
+        if refresh_token.expires_at < datetime.utcnow():
+            # Token expired, revoke it
+            refresh_token.is_revoked = True
+            session.commit()
+            return None
+        
+        return refresh_token
     
     def revoke_refresh_token(self, session: Session, token: str) -> bool:
         """
@@ -264,3 +298,60 @@ class DatabaseAuthManager:
             return True
         
         return False
+
+    def revoke_user_refresh_tokens(self, session: Session, user_id: int) -> int:
+        """
+        Revoke all refresh tokens for a user.
+        
+        Args:
+            session: SQLModel database session
+            user_id: User ID whose tokens to revoke
+            
+        Returns:
+            Number of tokens revoked
+        """
+        tokens = session.exec(
+            select(RefreshToken).where(
+                (RefreshToken.user_id == user_id) & 
+                (RefreshToken.is_revoked == False)
+            )
+        ).all()
+        
+        count = 0
+        for token in tokens:
+            token.is_revoked = True
+            count += 1
+        
+        if count > 0:
+            session.commit()
+        
+        return count
+
+    def create_login_tokens(self, session: Session, user: User) -> Dict[str, Any]:
+        """
+        Create both access and refresh tokens for login.
+        
+        Args:
+            session: SQLModel database session
+            user: User instance
+            
+        Returns:
+            Dictionary with access_token, refresh_token, token_type, and expires_in
+        """
+        # Create access token
+        access_token_data = {
+            "sub": str(user.id),
+            "email": user.email,
+            "role": user.role.value if user.role else "user"
+        }
+        access_token = self.create_access_token(access_token_data)
+        
+        # Create refresh token in database
+        refresh_token = self.create_refresh_token(session, user.id)
+        
+        return {
+            "access_token": access_token,
+            "refresh_token": refresh_token.token,
+            "token_type": "bearer",
+            "expires_in": self.config.access_token_expire_minutes * 60
+        }

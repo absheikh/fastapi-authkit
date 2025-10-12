@@ -34,7 +34,8 @@ def config():
 @pytest.fixture
 def client(session):
     """Create test client."""
-    from app import app
+    from app_with_db import app
+    from app.database import get_session
     
     def get_session_override():
         return session

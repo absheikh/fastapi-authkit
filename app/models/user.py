@@ -91,10 +91,12 @@ class RefreshToken(SQLModel, table=True):
     SQLModel RefreshToken table for managing refresh tokens.
     
     Stores refresh tokens with expiration and user association.
+    Includes JWT ID (jti) for proper token identification and revocation.
     """
     __tablename__ = "refresh_tokens"
     
     id: Optional[int] = Field(default=None, primary_key=True)
+    jti: str = Field(unique=True, index=True, default_factory=lambda: str(uuid.uuid4()))
     token: str = Field(unique=True, index=True, default_factory=lambda: str(uuid.uuid4()))
     user_id: int = Field(foreign_key="users.id")
     expires_at: datetime
@@ -125,3 +127,27 @@ class UserLogin(SQLModel):
     """
     username: str  # Can be username or email
     password: str
+
+
+class RefreshTokenRequest(SQLModel):
+    """
+    Model for refresh token requests.
+    """
+    refresh_token: str
+
+
+class RefreshTokenResponse(SQLModel):
+    """
+    Response model for refresh token operations.
+    """
+    access_token: str
+    refresh_token: Optional[str] = None  # Optional new refresh token
+    token_type: str = "bearer"
+    expires_in: int  # Access token expiration in seconds
+
+
+class RevokeTokenRequest(SQLModel):
+    """
+    Model for token revocation requests.
+    """
+    refresh_token: Optional[str] = None  # If not provided, revoke all user's tokens

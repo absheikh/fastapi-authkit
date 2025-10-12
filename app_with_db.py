@@ -15,7 +15,10 @@ from fastapi import FastAPI, HTTPException, Depends, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlmodel import Session
 
-from app.models.user import User, UserCreate, UserResponse, TokenResponse, UserLogin
+from app.models.user import (
+    User, UserCreate, UserResponse, TokenResponse, UserLogin,
+    RefreshTokenRequest, RefreshTokenResponse, RevokeTokenRequest
+)
 from app.database import get_session, init_database
 from app.database.session import SessionDep
 from app.auth import DatabaseAuthManager, AuthConfig
@@ -131,19 +134,10 @@ async def login_for_access_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
     
-    # Create tokens
-    access_token = auth_manager.create_access_token(
-        data={"sub": str(user.id), "username": user.username}
-    )
+    # Create tokens using new method
+    tokens = auth_manager.create_login_tokens(session, user)
     
-    refresh_token = auth_manager.create_refresh_token(session, user.id)
-    
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token.token,
-        token_type="bearer",
-        expires_in=config.access_token_expire_minutes * 60
-    )
+    return TokenResponse(**tokens)
 
 
 @app.post("/auth/login", response_model=TokenResponse, tags=["Authentication"])
@@ -166,19 +160,92 @@ async def login_with_json(user_login: UserLogin, session: SessionDep):
             detail="Incorrect username or password"
         )
     
-    # Create tokens
-    access_token = auth_manager.create_access_token(
-        data={"sub": str(user.id), "username": user.username}
-    )
+    # Create tokens using new method
+    tokens = auth_manager.create_login_tokens(session, user)
     
-    refresh_token = auth_manager.create_refresh_token(session, user.id)
+    return TokenResponse(**tokens)
+
+
+@app.post("/auth/refresh", response_model=RefreshTokenResponse, tags=["Authentication"])
+async def refresh_token(request: RefreshTokenRequest, session: SessionDep):
+    """
+    Refresh access token using a valid refresh token.
     
-    return TokenResponse(
+    Args:
+        request: Refresh token request with token
+        session: Database session
+        
+    Returns:
+        New access token with expiry information
+        
+    Raises:
+        401: If refresh token is invalid, expired, or revoked
+    """
+    # Verify refresh token
+    refresh_token = auth_manager.verify_refresh_token(session, request.refresh_token)
+    if not refresh_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token"
+        )
+    
+    # Get user for new access token
+    user = session.get(User, refresh_token.user_id)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found"
+        )
+    
+    # Create new access token
+    access_token_data = {
+        "sub": str(user.id),
+        "email": user.email,
+        "role": user.role.value if user.role else "user"
+    }
+    access_token = auth_manager.create_access_token(access_token_data)
+    
+    return RefreshTokenResponse(
         access_token=access_token,
-        refresh_token=refresh_token.token,
         token_type="bearer",
         expires_in=config.access_token_expire_minutes * 60
     )
+
+
+@app.post("/auth/revoke", tags=["Authentication"])
+async def revoke_refresh_tokens(
+    request: RevokeTokenRequest, 
+    current_user: CurrentUser, 
+    session: SessionDep
+):
+    """
+    Revoke user's refresh tokens.
+    
+    Args:
+        request: Revoke request (can specify single token or revoke all)
+        current_user: Current authenticated user
+        session: Database session
+        
+    Returns:
+        Success message with count of revoked tokens
+        
+    Note:
+        If refresh_token is provided, only that token is revoked.
+        If not provided, all user's refresh tokens are revoked.
+    """
+    if request.refresh_token:
+        # Revoke specific token
+        success = auth_manager.revoke_refresh_token(session, request.refresh_token)
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Refresh token not found"
+            )
+        return {"message": "Refresh token revoked successfully", "revoked_count": 1}
+    else:
+        # Revoke all user's tokens
+        count = auth_manager.revoke_user_refresh_tokens(session, current_user.id)
+        return {"message": f"All refresh tokens revoked successfully", "revoked_count": count}
 
 
 @app.get("/user/me", response_model=UserResponse, tags=["User"])
