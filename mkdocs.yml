@@ -1,0 +1,21 @@
+site_name: FastAPI AuthKi
+site_description: Authentication & Authorization toolkit for FastAPI
+repo_url: https://github.com/absheikh/fastapi-authki
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+  features:
+    - navigation.instant
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Getting Started: getting-started.md
+  - Configuration: configuration.md
+  - Usage: usage.md
+  - API Reference: api-reference.md
+  - Examples: examples.md
+  - Contributing: contributing.md
+  - Changelog: changelog.md
