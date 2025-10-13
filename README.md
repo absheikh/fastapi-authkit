@@ -33,9 +33,14 @@ source venv/bin/activate
 
 # Install FastAPI AuthKit
 pip install fastapi-authkit
+
+# 🚀 FASTEST WAY: Use the CLI to create a ready-to-run project
+authkit init my-app --template basic --dev
 ```
 
-### Basic Usage
+> **💡 Recommended:** Use `authkit init` to create a new project with authentication pre-configured. See the [CLI Tool section](#🛠️-cli-tool---authkit) below for details.
+
+### Manual Integration
 
 ```python
 from fastapi import FastAPI, Depends
@@ -56,6 +61,116 @@ async def register(user_data: UserCreate):
 @app.get("/protected")
 async def protected_route(user = Depends(get_current_user)):
     return {"message": f"Hello {user.email}!"}
+```
+
+## 🛠️ CLI Tool - AuthKit
+
+FastAPI AuthKit includes a powerful CLI tool for rapid project scaffolding and OAuth setup.
+
+### Installation & Usage
+
+```bash
+# Install FastAPI AuthKit with CLI
+pip install fastapi-authkit
+
+# Check available commands
+authkit --help
+```
+
+### Creating New Projects
+
+**Basic FastAPI + Auth Project:**
+```bash
+# Create a new project with authentication pre-wired
+authkit init my-awesome-app
+
+# With specific template
+authkit init my-app --template basic
+
+# Database-enabled project with SQLModel
+authkit init my-db-app --template database
+
+# Create in specific directory
+authkit init my-app --output ./projects/
+
+# Auto-start development server after creation
+authkit init my-app --dev
+```
+
+**Available Templates:**
+- `basic` - FastAPI with JWT authentication, user registration/login
+- `database` - Includes SQLModel, Alembic migrations, database auth manager
+
+### Adding OAuth Providers
+
+Add social authentication to existing AuthKit projects:
+
+```bash
+# Add Google OAuth
+authkit add oauth google --project ./my-app
+
+# Add GitHub OAuth  
+authkit add oauth github --project ./my-app
+
+# Add with credentials (optional)
+authkit add oauth google \
+  --project ./my-app \
+  --client-id your_google_client_id \
+  --client-secret your_google_client_secret
+```
+
+### CLI Commands Reference
+
+| Command | Description |
+|---------|-------------|
+| `authkit version` | Show FastAPI AuthKit version |
+| `authkit templates` | List available project templates |
+| `authkit init <name>` | Create new FastAPI project with auth |
+| `authkit add oauth <provider>` | Add OAuth provider to existing project |
+
+### Generated Project Structure
+
+When you run `authkit init my-app`, you get a complete FastAPI project:
+
+```
+my-app/
+├── app.py              # FastAPI app with authentication routes
+├── requirements.txt    # All dependencies included
+├── pyproject.toml     # Python project configuration
+├── Makefile           # Development shortcuts
+├── README.md          # Project documentation
+├── .env.example       # Environment variables template
+├── .gitignore         # Git ignore rules
+└── tests/
+    ├── __init__.py
+    └── test_app.py     # Ready-to-run tests
+```
+
+**Ready-to-use features:**
+- ✅ User registration and login endpoints
+- ✅ JWT token authentication
+- ✅ Password hashing with bcrypt
+- ✅ Input validation with Pydantic
+- ✅ Database models (SQLModel for `database` template)
+- ✅ Test suite with pytest
+- ✅ Development server setup
+- ✅ Environment configuration
+
+### Example Workflow
+
+```bash
+# 1. Create a new project
+authkit init my-startup --template database --dev
+
+# 2. Add Google OAuth (opens browser for setup)
+cd my-startup
+authkit add oauth google
+
+# 3. Configure your OAuth credentials in .env
+# GOOGLE_CLIENT_ID=your_client_id
+# GOOGLE_CLIENT_SECRET=your_client_secret
+
+# 4. Your app now has JWT auth + Google OAuth ready!
 ```
 
 ### Development Setup

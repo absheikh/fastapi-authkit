@@ -91,7 +91,7 @@ Repository = "https://github.com/fastapi-authkit/fastapi-authkit.git"
 Issues = "https://github.com/fastapi-authkit/fastapi-authkit/issues"
 
 [project.scripts]
-authkit = "fastapi_authkit.cli.main:app"
+authkit = "fastapi_authkit.cli.main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["fastapi_authkit"]
